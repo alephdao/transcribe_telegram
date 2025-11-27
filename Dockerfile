@@ -27,5 +27,8 @@ USER appuser
 ENV PYTHONDONTWRITEBYTECODE=1
 ENV PYTHONUNBUFFERED=1
 
-# Run the application
-CMD ["python", "transcribe.py"]
+# Expose port (Cloud Run uses PORT env var)
+EXPOSE 8080
+
+# Run the application with uvicorn
+CMD ["uvicorn", "transcribe:app", "--host", "0.0.0.0", "--port", "8080"]
