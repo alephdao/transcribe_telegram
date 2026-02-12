@@ -5,6 +5,7 @@ import base64
 import tempfile
 import asyncio
 import time
+import threading
 from telegram import Update, Bot
 from telegram.ext import Application, MessageHandler, filters, CommandHandler
 import google.generativeai as genai
@@ -51,7 +52,7 @@ def model_context():
     Context manager to handle model initialization and cleanup with safety settings
     """
     try:
-        model = genai.GenerativeModel('models/gemini-3-flash-preview',
+        model = genai.GenerativeModel('models/gemini-2.0-flash',
             safety_settings={
                 HarmCategory.HARM_CATEGORY_HATE_SPEECH: HarmBlockThreshold.BLOCK_ONLY_HIGH,
                 HarmCategory.HARM_CATEGORY_HARASSMENT: HarmBlockThreshold.BLOCK_ONLY_HIGH,
@@ -310,34 +311,48 @@ def get_application():
         application.add_handler(MessageHandler(filters.VOICE | filters.AUDIO, handle_audio))
     return application
 
-@functions_framework.http
-def webhook(request: Request):
-    """
-    Cloud Function entry point for handling Telegram webhooks
-    """
+
+def process_update_in_background(update_data):
+    """Process the Telegram update in a background thread."""
     try:
-        # Only accept POST requests
-        if request.method != 'POST':
-            return {'statusCode': 405, 'body': 'Method Not Allowed'}
-
-        # Get the update from Telegram
-        update_data = request.get_json()
-        logger.info(f"Received update: {update_data}")
-
-        # Process the update
         app = get_application()
         update = Update.de_json(update_data, app.bot)
 
-        # Run the update handler asynchronously
-        async def process_update():
+        async def process():
             async with app:
                 await app.initialize()
                 await app.process_update(update)
 
-        asyncio.run(process_update())
+        asyncio.run(process())
+        logger.info("Background processing completed successfully")
+    except Exception as e:
+        logger.error(f"Error in background processing: {str(e)}", exc_info=True)
 
-        return {'statusCode': 200, 'body': 'OK'}
+
+@functions_framework.http
+def webhook(request: Request):
+    """
+    Cloud Function entry point for handling Telegram webhooks.
+    Returns 200 immediately to prevent Telegram retry loops,
+    then processes the update in a background thread.
+    """
+    try:
+        # Only accept POST requests
+        if request.method != 'POST':
+            return ('Method Not Allowed', 405)
+
+        # Get the update from Telegram
+        update_data = request.get_json()
+        logger.info(f"Received update: {update_data.get('update_id', 'unknown')}")
+
+        # Launch processing in a background thread so we can return 200 immediately
+        thread = threading.Thread(target=process_update_in_background, args=(update_data,))
+        thread.start()
+
+        # Return 200 immediately to Telegram to prevent retry loops
+        return ('OK', 200)
 
     except Exception as e:
         logger.error(f"Error processing webhook: {str(e)}", exc_info=True)
-        return {'statusCode': 500, 'body': f'Internal Server Error: {str(e)}'}
+        # Still return 200 to prevent Telegram retries
+        return ('OK', 200)
